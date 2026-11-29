@@ -2,19 +2,22 @@ import 'fake-indexeddb/auto'
 import {describe,it,expect,vi,beforeEach} from 'vitest'
 const log:string[]=[];const fail:Record<string,string>={}
 const data:Record<string,unknown[]>={};const gate={p:Promise.resolve() as Promise<unknown>}
+const me={id:'u1' as string|null};const failOnce={status:''},refused={pv:''};const PAGE=1000   // plafond par défaut de Supabase
 vi.mock('../src/lib/supabase',()=>{
-  const chain=(t:string)=>{let op='select';const q:any={select:()=>q,eq:()=>q,order:()=>q,limit:()=>q,
-    update:(v:any)=>{op='update';log.push(`update ${t} ${v.status??''}`.trim());return q},
-    upsert:(v:any)=>{op='upsert';log.push(`upsert ${t}${v.outcome?' '+v.outcome:''}`);return q},
-    then:(res:any,rej:any)=>Promise.resolve(op==='select'&&t==='interventions'?gate.p:null).then(()=>op==='select'?{data:data[t]??[],error:null}:{data:null,error:fail[t]?{message:fail[t]}:null}).then(res,rej)};return q}
+  const chain=(t:string)=>{let op='select',after='',st='',pvId='';const q:any={select:()=>q,eq:(k:string,v:string)=>{if(op==='select')log.push(`filtre ${t} ${k}=${v}`);return q},order:()=>q,limit:()=>q,gt:(_:string,v:string)=>{after=v;return q},
+    update:(v:any)=>{op='update';st=v.status;log.push(`update ${t} ${v.status??''}`.trim());return q},
+    upsert:(v:any)=>{op='upsert';pvId=v.id;log.push(`upsert ${t}${v.outcome?' '+v.outcome:''}`);return q},
+    then:(res:any,rej:any)=>Promise.resolve(op==='select'&&t==='interventions'?gate.p:null).then(()=>{if(op==='update'&&failOnce.status&&failOnce.status===st){failOnce.status='';return{data:null,error:{message:'coupure'}}}
+      if(t==='pv'&&refused.pv&&refused.pv===pvId)return{data:null,error:{message:'intervention supprimée'}}
+      return op==='select'?{data:((data[t]??[]) as any[]).filter(r=>!after||r.id>after).slice(0,PAGE),error:null}:{data:null,error:fail[t]?{message:fail[t]}:null}}).then(res,rej)};return q}
   return{supabase:{from:chain,rpc:async(n:string,a:any)=>{log.push(`rpc ${n} ${a.n}`);return{error:fail.rpc?{message:fail.rpc}:null}},
     storage:{from:()=>({upload:async(p:string)=>{log.push('upload '+p);return{error:null}}})},
-    auth:{getSession:async()=>({data:{session:{user:{id:'u1'}}}})}}}})
-import {db} from '../src/lib/db'
+    auth:{getSession:async()=>({data:{session:me.id?{user:{id:me.id}}:null}})}}}})
+import {db,openDb} from '../src/lib/db'
 import {sync} from '../src/lib/sync'
 const iv=(id:string,status='planifiee')=>({id,ref:null,client:'C'+id,address:null,city:null,scheduled_at:'2026-11-14T08:00:00Z',status:status as 'planifiee',notes:null})
 const pv=(id:string,outcome:'ok'|'ko'='ok')=>({id,intervention_id:'i1',tech_id:'u1',outcome,work_done:'',started_at:'',ended_at:'2026-11-14T10:00:00Z',signature:'sig',photos:[new Blob(['a']),new Blob(['b'])]})
-beforeEach(async()=>{log.length=0;for(const k of Object.keys(fail))delete fail[k];data.interventions=[iv('i1','terminee')];data.stock_items=[{id:'s1',barcode:'1',name:'V',qty:4}];data.activity=[];data.pv=[]
+beforeEach(async()=>{await openDb('u1');me.id='u1';failOnce.status='';refused.pv='';log.length=0;for(const k of Object.keys(fail))delete fail[k];data.interventions=[iv('i1','terminee')];data.stock_items=[{id:'s1',barcode:'1',name:'V',qty:4}];data.activity=[];data.pv=[]
   gate.p=Promise.resolve();vi.stubGlobal('navigator',{onLine:true});await Promise.all(db.tables.map(t=>t.clear()))})
 
 describe('synchronisation hors-ligne',()=>{
@@ -53,6 +56,24 @@ describe('synchronisation hors-ligne',()=>{
   it('une erreur sur une étape n\'empêche pas le rechargement des interventions',async()=>{
     data.interventions=[iv('i9')];fail.activity='x';await db.activity.put({day:'2026-11-14',hours:1,km:1,fees:1,synced:0});await sync()
     expect((await db.interventions.toArray()).map(i=>i.id)).toEqual(['i9'])})
+  it('un PV refusé ne bloque pas les suivants, et sa raison est gardée',async()=>{
+    refused.pv='a';await db.outbox.bulkPut([pv('a'),pv('b')]);expect(await sync()).toBe('intervention supprimée')
+    const left=await db.outbox.toArray();expect(left.map(p=>p.id)).toEqual(['a']);expect(left[0].error).toBe('intervention supprimée')})
+  it('un « en cours » en échec ne rouvre jamais une intervention dont le PV est parti',async()=>{
+    failOnce.status='en_cours';await db.statusops.add({intervention_id:'i1',status:'en_cours'});await db.outbox.put(pv('p1'));await sync();await sync()
+    expect(log.filter(l=>l.startsWith('update interventions')).at(-1)).toBe('update interventions terminee');expect(await db.statusops.count()).toBe(0)})
+  it('sans session valide : rien n\'est envoyé et les données locales ne sont PAS effacées',async()=>{
+    me.id=null;data.interventions=[];await db.interventions.put(iv('i1') as any);await db.outbox.put(pv('p1'))
+    expect(await sync()).toMatch(/Session/);expect(log).toEqual([]);expect(await db.interventions.count()).toBe(1);expect(await db.outbox.count()).toBe(1)})
+  it('session d\'un autre compte : l\'activité n\'est pas envoyée à son nom',async()=>{
+    me.id='u2';await db.activity.put({day:'2026-11-14',hours:7,km:1,fees:1,synced:0});await sync();expect(log).toEqual([])})
+  it('le compte change pendant le téléchargement : rien n\'est écrit',async()=>{
+    let release=()=>{};gate.p=new Promise<void>(r=>{release=r});await db.interventions.put(iv('local') as any)
+    const run=sync();await new Promise(r=>setTimeout(r,20));me.id='u2';release();await run
+    expect((await db.interventions.toArray()).map(i=>i.id)).toEqual(['local'])})
+  it('plus de 1000 interventions : tout est téléchargé',async()=>{
+    data.interventions=Array.from({length:2500},(_,i)=>iv('i'+String(i).padStart(5,'0')));await sync();expect(await db.interventions.count()).toBe(2500)})
+  it('un admin ne récupère que SA propre activité',async()=>{await sync();expect(log).toContain('filtre activity tech_id=u1')})
   it('une synchro demandée PENDANT une autre est rejouée juste après (rien n\'est ignoré)',async()=>{
     let release=()=>{};gate.p=new Promise<void>(r=>{release=r})
     const first=sync();await new Promise(r=>setTimeout(r,20))      // la 1re passe attend le serveur

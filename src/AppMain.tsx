@@ -2,11 +2,12 @@ import {useEffect,useState,type ReactNode} from 'react'
 import {NavLink,Route,Routes,Link,useLocation} from 'react-router-dom'
 import {useLiveQuery} from 'dexie-react-hooks'
 import QRCode from 'qrcode'
-import type {Session} from '@supabase/supabase-js'
 import {supabase} from './lib/supabase'
 import {db} from './lib/db'
 import {sync} from './lib/sync'
+import {logout,type AppUser} from './lib/session'
 import {openStored} from './lib/storage'
+import {parseDecimal} from './lib/num'
 import {getPrefs,setPrefs,type Prefs} from './prefs'
 import {Item,Calendar} from './App'
 import {Tournees,Optimiseur} from './Route'
@@ -108,8 +109,11 @@ function Factures({uid,name}:{uid:string;name:string}){
   useEffect(loadB,[])
   const saveB=async()=>{const{error}=await supabase.from('billing_profiles').upsert({...bp,tech_id:uid});if(error)return setErr(error.message);setErr('');setEdit(false)}
   const missing=[!bp.siret&&'SIRET',!bp.address&&'adresse',!bp.iban&&'IBAN'].filter(Boolean)
-  const addInv=async()=>{const n=`F-${new Date().getFullYear()}-${String((inv?.length??0)+1).padStart(4,'0')}`
-    const{error}=await supabase.from('invoices').insert({tech_id:uid,number:n,client:f.client,amount:+f.amount||0});if(error)return setErr(error.message)
+  const addInv=async()=>{const amount=parseDecimal(f.amount)
+    if(!f.client.trim())return setErr('Le client est obligatoire.')
+    if(!amount)return setErr('Montant invalide (exemple : 1200,50).')
+    const n=`F-${new Date().getFullYear()}-${String((inv?.length??0)+1).padStart(4,'0')}`
+    const{error}=await supabase.from('invoices').insert({tech_id:uid,number:n,client:f.client,amount});if(error)return setErr(error.message)
     setErr('');setNf(false);setF({client:'',amount:''});loadI()}
   const pdf=async(i:Inv)=>{const{jsPDF}=await import('jspdf');const d=new jsPDF();let y=20
     const line=(t:string,size=11,bold=false)=>{d.setFontSize(size);d.setFont('helvetica',bold?'bold':'normal');d.text(t,20,y);y+=size*0.6+3}
@@ -146,9 +150,9 @@ function Apporteur({uid,email}:{uid:string;email:string}){
       <a className="btn" href={`mailto:${email}?subject=${encodeURIComponent('Mon lien apporteur')}&body=${encodeURIComponent(link)}`}>Envoyer par e-mail à {email}</a></Modal>}</div>
 }
 
-export default function Main({s}:{s:Session}){
+export default function Main({s}:{s:{user:AppUser}}){
   const uid=s.user.id,loc=useLocation().pathname.split('/')[2]??''
-  const[sheet,setSheet]=useState(false),[help,setHelp]=useState(false),[p,setP]=useState<Prefs>(getPrefs()),[role,setRole]=useState('tech'),[name,setName]=useState(s.user.email??'')
+  const[sheet,setSheet]=useState(false),[outErr,setOutErr]=useState(''),[help,setHelp]=useState(false),[p,setP]=useState<Prefs>(getPrefs()),[role,setRole]=useState('tech'),[name,setName]=useState(s.user.email??'')
   useEffect(()=>{supabase.from('profiles').select('role,full_name').eq('id',uid).single().then(r=>{if(r.data){setRole(r.data.role);setName(r.data.full_name??s.user.email??'')}})},[uid])
   useEffect(()=>{if(!p.auto)return;const t=setInterval(()=>sync(),30000);return()=>clearInterval(t)},[p.auto])
   const upd=(x:Partial<Prefs>)=>{const n={...p,...x};setP(n);setPrefs(n)}
@@ -167,7 +171,7 @@ export default function Main({s}:{s:Session}){
         <button className="tile" onClick={()=>upd({compact:!p.compact})}><span>≡</span>Affichage compact{p.compact?' ✓':''}</button>
         <button className="tile" onClick={()=>upd({auto:!p.auto})}><span>⟳</span>Actualisation auto{p.auto?' ✓':''}</button>
         <button className="tile" onClick={()=>{close();setHelp(true)}}><span>?</span>Aide</button></div><p/>
-      <Link className="btn" to="/" onClick={close}>Application terrain</Link><p/><button className="ghost" onClick={()=>supabase.auth.signOut()}>Déconnexion</button></Modal>}
+      <Link className="btn" to="/" onClick={close}>Application terrain</Link><p/><button className="ghost" onClick={async()=>setOutErr(await logout())}>Déconnexion</button>{outErr&&<p className="err">{outErr}</p>}</Modal>}
     {help&&<Modal title="Aide" onClose={()=>setHelp(false)}><p>Accueil : vos chiffres du jour. Interventions : suivi et filtres. Planning : calendrier avec filtre par statut. Plus : matériel, documents, factures et lien apporteur.</p>
       <p className="mute">Les PV, photos, activité et stock fonctionnent hors-ligne dans l'application terrain. Documents, factures et lien apporteur demandent du réseau.</p></Modal>}</>
 }

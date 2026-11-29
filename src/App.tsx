@@ -1,10 +1,12 @@
-import {useEffect,useRef,useState} from 'react'
+import {useEffect,useState} from 'react'
 import {NavLink,Route,Routes,Navigate,Link,useLocation,useNavigate,useParams} from 'react-router-dom'
 import {useLiveQuery} from 'dexie-react-hooks'
-import type {Session} from '@supabase/supabase-js'
 import {supabase} from './lib/supabase'
-import {db,type Intervention} from './lib/db'
-import {sync,compress} from './lib/sync'
+import {db,openDb,type Intervention} from './lib/db'
+import {noteLegacyOwner} from './lib/legacy'
+import {logout,resolveUser,storedUser,type AppUser} from './lib/session'
+import {sync} from './lib/sync'
+import {PvForm} from './PvForm'
 import {Scanner,Activity,PVs} from './Extra'
 import Main from './AppMain'
 
@@ -25,20 +27,22 @@ function Login(){
 }
 
 export function Item({i}:{i:Intervention}){
+  const at=new Date(i.scheduled_at),today=day(i.scheduled_at)===day(new Date().toISOString())
   return <Link className="card" to={`/i/${i.id}`}><div className="row"><b>{i.client}</b><Chip s={i.status}/></div>
-    <div className="mute">{new Date(i.scheduled_at).toLocaleTimeString('fr',{hour:'2-digit',minute:'2-digit'})} · {[i.address,i.city].filter(Boolean).join(', ')}</div></Link>
+    <div className="mute">{today?'':`${at.toLocaleDateString('fr',{day:'numeric',month:'short'})} · `}{at.toLocaleTimeString('fr',{hour:'2-digit',minute:'2-digit'})} · {[i.address,i.city].filter(Boolean).join(', ')}</div></Link>
 }
 
 function List(){
   const all=useLiveQuery(()=>db.interventions.orderBy('scheduled_at').toArray(),[])??[]
-  const[tab,setTab]=useState<'today'|'next'|'done'>('today'),[q,setQ]=useState('')
+  const[tab,setTab]=useState<'today'|'late'|'next'|'done'>('today'),[q,setQ]=useState('')
   const t=day(new Date().toISOString())
+  const late=all.filter(i=>day(i.scheduled_at)<t&&i.status!=='terminee').length
   const rows=all.filter(i=>{const d=day(i.scheduled_at),done=i.status==='terminee'
-    const ok=tab==='done'?done:tab==='today'?d===t&&!done:d>t&&!done
+    const ok={done,today:d===t&&!done,late:d<t&&!done,next:d>t&&!done}[tab]
     return ok&&`${i.client} ${i.city} ${i.ref}`.toLowerCase().includes(q.toLowerCase())})
   return <main><h1>Mes interventions</h1>
     <input placeholder="Rechercher : client, ville, référence" value={q} onChange={e=>setQ(e.target.value)}/>
-    <div className="tabs">{(['today','next','done'] as const).map(k=><button key={k} className={tab===k?'on':''} onClick={()=>setTab(k)}>{{today:"Aujourd'hui",next:'À venir',done:'Terminées'}[k]}</button>)}</div>
+    <div className="tabs">{(['today','late','next','done'] as const).map(k=><button key={k} className={tab===k?'on':''} onClick={()=>setTab(k)}>{{today:"Aujourd'hui",late:late?`En retard (${late})`:'En retard',next:'À venir',done:'Terminées'}[k]}</button>)}</div>
     {rows.length?rows.map(i=><Item key={i.id} i={i}/>):<p className="mute">Aucune intervention ici.</p>}</main>
 }
 
@@ -61,31 +65,15 @@ export function Calendar({status}:{status?:string}={}){
     {!all.some(i=>day(i.scheduled_at)===sel)&&<p className="mute">Rien de prévu ce jour-là.</p>}</main>
 }
 
-function Sign({onChange}:{onChange:(d:string|null)=>void}){
-  const ref=useRef<HTMLCanvasElement>(null),on=useRef(false)
-  const ctx=()=>ref.current!.getContext('2d')!
-  const pos=(e:React.PointerEvent)=>{const c=ref.current!,r=c.getBoundingClientRect();return[(e.clientX-r.left)*c.width/r.width,(e.clientY-r.top)*c.height/r.height]}
-  return <div><canvas ref={ref} width={600} height={300} className="sign" style={{touchAction:'none'}}
-    onPointerDown={e=>{on.current=true;const[x,y]=pos(e);ctx().beginPath();ctx().moveTo(x,y);ref.current!.setPointerCapture(e.pointerId)}}
-    onPointerMove={e=>{if(!on.current)return;const[x,y]=pos(e),c=ctx();c.lineWidth=4;c.lineCap='round';c.strokeStyle='#14232b';c.lineTo(x,y);c.stroke()}}
-    onPointerUp={()=>{on.current=false;onChange(ref.current!.toDataURL('image/png'))}}/>
-    <button type="button" className="ghost" onClick={()=>{ctx().clearRect(0,0,600,300);onChange(null)}}>Effacer la signature</button></div>
-}
-
-function Detail({uid}:{uid:string}){
+function Detail(){
   const{id}=useParams(),nav=useNavigate()
   const it=useLiveQuery(()=>db.interventions.get(id!),[id])
   const pending=useLiveQuery(()=>db.outbox.filter(p=>p.intervention_id===id).count(),[id])
-  const[outcome,setO]=useState<'ok'|'ko'>('ok'),[work,setW]=useState(''),[photos,setPh]=useState<Blob[]>([]),[sig,setSig]=useState<string|null>(null)
-  const[t0]=useState(()=>new Date().toISOString()),[err,setErr]=useState('')
   if(!it)return <main><p className="mute">Chargement…</p></main>
-  const add=async(f:FileList|null)=>{if(f)setPh([...photos,...await Promise.all([...f].map(x=>compress(x)))])}
-  const save=async()=>{
-    if(!sig)return setErr('La signature du client est obligatoire.')
-    await db.outbox.put({id:crypto.randomUUID(),intervention_id:it.id,tech_id:uid,outcome,work_done:work,started_at:t0,ended_at:new Date().toISOString(),signature:sig,photos})
-    await db.interventions.update(it.id,{status:outcome==='ok'?'terminee':'a_replanifier'})
-    sync();nav('/')}
-  const start=async()=>{await db.interventions.update(it.id,{status:'en_cours'});await db.statusops.add({intervention_id:it.id,status:'en_cours'});sync()}
+  const start=async()=>{
+    await db.transaction('rw',db.interventions,db.statusops,async()=>{
+      await db.interventions.update(it.id,{status:'en_cours'});await db.statusops.add({intervention_id:it.id,status:'en_cours'})})
+    sync()}
   const detailRows=Object.entries(it.details??{}).filter(([,value])=>value!==null&&value!==''&&value!==undefined)
   return <main><button className="ghost" onClick={()=>nav(-1)}>‹ Retour</button><h1>{it.client}</h1>
     <p className="mute">{[it.address,it.city,it.postal_code].filter(Boolean).join(', ')}</p>
@@ -97,33 +85,55 @@ function Detail({uid}:{uid:string}){
     </div>}
     {pending?<p className="mute">PV enregistré, en attente de réseau.</p>:it.status==='terminee'?<p className="mute">Intervention terminée.</p>:<>
       {it.status==='planifiee'&&<><p/><button onClick={start}>Démarrer l'intervention</button></>}
-      <h2>Procès-verbal</h2>
-      <select value={outcome} onChange={e=>setO(e.target.value as 'ok'|'ko')}><option value="ok">Intervention réussie</option><option value="ko">Impossible, à replanifier</option></select>
-      <textarea rows={4} placeholder="Travaux réalisés, remarques…" value={work} onChange={e=>setW(e.target.value)}/>
-      <input type="file" accept="image/*" capture="environment" multiple onChange={e=>add(e.target.files)}/>
-      <div className="photos">{photos.map((b,i)=><img key={i} src={URL.createObjectURL(b)} alt={`Photo ${i+1}`}/>)}</div>
-      <h2>Signature du client</h2><Sign onChange={setSig}/>
-      {err&&<p className="err">{err}</p>}<p/><button onClick={save}>Valider le PV</button></>}</main>
+      <PvForm key={it.id} id={it.id}/></>}</main>
 }
 
-function Profile({s}:{s:Session}){
+function Profile({s}:{s:{user:AppUser}}){
   const n=useLiveQuery(()=>db.outbox.count(),[])??0,[msg,setMsg]=useState('')
   return <main><h1>Profil</h1><div className="card"><b>{s.user.email}</b><div className="mute">{n} PV à envoyer</div></div>
     <button onClick={async()=>setMsg((await sync())??'Synchronisé.')}>Synchroniser maintenant</button><p className="mute">{msg}</p><Link className="btn" to="/m">Ouvrir l'application principale</Link><p/>
-    <button className="ghost" onClick={()=>supabase.auth.signOut()}>Se déconnecter</button></main>
+    <button className="ghost" onClick={async()=>setMsg(await logout())}>Se déconnecter</button></main>
+}
+
+/** Utilisateur courant. undefined = pas encore connu ; null = déconnecté.
+ *  On part de la session enregistrée pour démarrer tout de suite, même sans réseau. */
+function useUser():AppUser|null|undefined{
+  const[user,setUser]=useState<AppUser|null|undefined>(()=>storedUser()??undefined)
+  useEffect(()=>{
+    noteLegacyOwner(storedUser()?.id??null)
+    let alive=true,known=false
+    const set=(x:AppUser|null)=>{if(alive)setUser(p=>p&&x&&p.id===x.id&&p.email===x.email?p:x)}
+    const{data}=supabase.auth.onAuthStateChange((event,session)=>{
+      // INITIAL_SESSION vide peut simplement vouloir dire « pas de réseau » : resolveUser() tranche.
+      if(session){known=true;set({id:session.user.id,email:session.user.email})}
+      else if(event==='SIGNED_OUT'){known=true;set(null)}})
+    resolveUser().then(x=>{if(!known)set(x)},()=>{if(!known)set(storedUser())})
+    return()=>{alive=false;data.subscription.unsubscribe()}
+  },[])
+  return user
+}
+
+function Shell({user,warning}:{user:AppUser;warning:string}){
+  const[online,setOn]=useState(navigator.onLine),inMain=useLocation().pathname.startsWith('/m'),s={user}
+  useEffect(()=>{sync();const f=()=>{setOn(navigator.onLine);sync()}
+    addEventListener('online',f);addEventListener('offline',f);const t=setInterval(sync,60000)
+    return()=>{removeEventListener('online',f);removeEventListener('offline',f);clearInterval(t)}},[])
+  return <>{!online&&<div className="banner">Hors ligne : vos PV seront envoyés au retour du réseau</div>}
+    {warning&&<div className="banner">{warning}</div>}
+    <Routes><Route path="/" element={<List/>}/><Route path="/pv" element={<PVs/>}/><Route path="/cal" element={<Calendar/>}/><Route path="/m/*" element={<Main s={s}/>}/><Route path="/i/:id" element={<Detail/>}/><Route path="/scan" element={<Scanner/>}/><Route path="/act" element={<Activity/>}/><Route path="/me" element={<Profile s={s}/>}/><Route path="*" element={<Navigate to="/"/>}/></Routes>
+    {!inMain&&<nav className="nav"><NavLink to="/" end>Interventions</NavLink><NavLink to="/pv">PV</NavLink><NavLink to="/cal">Calendrier</NavLink><NavLink to="/scan">Scanner</NavLink><NavLink to="/act">Activité</NavLink><NavLink to="/me">Profil</NavLink></nav>}</>
 }
 
 export default function App(){
-  const[s,setS]=useState<Session|null|undefined>(undefined),[online,setOn]=useState(navigator.onLine)
-  const inMain=useLocation().pathname.startsWith('/m')
-  useEffect(()=>{supabase.auth.getSession().then(r=>setS(r.data.session))
-    const{data}=supabase.auth.onAuthStateChange((_,x)=>setS(x));return()=>data.subscription.unsubscribe()},[])
-  useEffect(()=>{if(!s)return;sync();const f=()=>{setOn(navigator.onLine);sync()}
-    addEventListener('online',f);addEventListener('offline',f);const t=setInterval(sync,60000)
-    return()=>{removeEventListener('online',f);removeEventListener('offline',f);clearInterval(t)}},[s])
-  if(s===undefined)return null
-  if(!s)return <Login/>
-  return <>{!online&&<div className="banner">Hors ligne : vos PV seront envoyés au retour du réseau</div>}
-    <Routes><Route path="/" element={<List/>}/><Route path="/pv" element={<PVs/>}/><Route path="/cal" element={<Calendar/>}/><Route path="/m/*" element={<Main s={s}/>}/><Route path="/i/:id" element={<Detail uid={s.user.id}/>}/><Route path="/scan" element={<Scanner/>}/><Route path="/act" element={<Activity/>}/><Route path="/me" element={<Profile s={s}/>}/><Route path="*" element={<Navigate to="/"/>}/></Routes>
-    {!inMain&&<nav className="nav"><NavLink to="/" end>Interventions</NavLink><NavLink to="/pv">PV</NavLink><NavLink to="/cal">Calendrier</NavLink><NavLink to="/scan">Scanner</NavLink><NavLink to="/act">Activité</NavLink><NavLink to="/me">Profil</NavLink></nav>}</>
+  const user=useUser(),uid=user?.id
+  const[opened,setOpened]=useState<{uid:string;warning:string}|null>(null),[err,setErr]=useState('')
+  useEffect(()=>{if(!uid)return
+    let alive=true;setErr('')
+    openDb(uid).then(warning=>{if(alive)setOpened({uid,warning})},e=>{if(alive)setErr(e instanceof Error?e.message:String(e))})
+    return()=>{alive=false}},[uid])
+  if(user===null)return <Login/>
+  if(err)return <main><h1>Terrain</h1><p className="err">Stockage du téléphone inaccessible : {err}</p></main>
+  // Rien ne s'affiche tant que la base de CE compte n'est pas ouverte ; key = écrans remis à zéro d'un compte à l'autre.
+  if(!user||opened?.uid!==user.id)return <main><p className="mute">Chargement…</p></main>
+  return <Shell key={user.id} user={user} warning={opened.warning}/>
 }
