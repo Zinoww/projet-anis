@@ -1,6 +1,18 @@
 import Dexie,{type Table} from 'dexie'
 export type Status='planifiee'|'en_cours'|'terminee'|'a_replanifier'
-export interface Intervention{id:string;ref:string|null;client:string;address:string|null;city:string|null;scheduled_at:string;status:Status;notes:string|null;assigned_to:string|null}
+export interface Intervention{
+  id:string
+  ref:string|null
+  client:string
+  address:string|null
+  city:string|null
+  postal_code:string|null
+  scheduled_at:string
+  status:Status
+  notes:string|null
+  assigned_to:string|null
+  details:Record<string,string|number|null>|null
+}
 export interface PV{id:string;intervention_id:string;tech_id:string;outcome:'ok'|'ko';work_done:string;started_at:string;ended_at:string;signature:string|null;photos:Blob[]}
 /** PV en cours de saisie : conservé jusqu'à la validation, même si la page se recharge. */
 export type Draft=Pick<PV,'intervention_id'|'outcome'|'work_done'|'started_at'|'signature'|'photos'>
