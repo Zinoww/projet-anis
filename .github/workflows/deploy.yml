@@ -21,12 +21,23 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
+      - name: Vérifier les réglages Supabase
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$VITE_SUPABASE_URL" ] || [ -z "$VITE_SUPABASE_ANON_KEY" ]; then
+            echo "::error::Ajoutez les secrets VITE_SUPABASE_URL et VITE_SUPABASE_ANON_KEY dans GitHub."
+            exit 1
+          fi
       - run: npm ci
+      - run: npm test
       - run: npm run build
         env:
           VITE_BASE: /projet-anis/
+          VITE_REFERRAL_BASE: ${{ vars.VITE_REFERRAL_BASE }}
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
       - uses: actions/configure-pages@v5

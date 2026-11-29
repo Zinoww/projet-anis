@@ -10,11 +10,12 @@ vi.mock('../src/lib/supabase',()=>{
   const chain=(t:string)=>{const p:any=new Proxy(function(){},{get:(_,k)=>{
     if(k==='then')return(res:any,rej:any)=>Promise.resolve({data:fx.data[t]??[],error:null}).then(res,rej)
     if(k==='single'||k==='maybeSingle')return()=>Promise.resolve({data:(t==='profiles'?{...(fx.data.profiles?.[0]??{}),role:fx.role}:fx.data[t]?.[0])??null,error:null})
+    if(k==='gt')return()=>Promise.resolve({data:[],error:null}) // page suivante : vide
     return()=>p},apply:()=>p});return p}
   return{supabase:{from:chain,rpc:async()=>({error:null}),
     storage:{from:()=>({upload:async()=>({error:null}),createSignedUrl:async()=>({data:{signedUrl:'https://signed/x'},error:null}),createSignedUrls:async()=>({data:[],error:null})})},
     auth:{getSession:async()=>({data:{session:{user:{id:'u1',email:'tech@x.fr'}}}}),onAuthStateChange:()=>({data:{subscription:{unsubscribe(){}}}}),signOut:async()=>({})}}}})
-import {db} from '../src/lib/db'
+import {db,openDb} from '../src/lib/db'
 import App from '../src/App'
 
 const at=(h:number)=>{const d=new Date();d.setHours(h,0,0,0);return d.toISOString()}
@@ -26,7 +27,7 @@ beforeEach(async()=>{
   fx.data={interventions:IV,profiles:[{id:'u1',full_name:'Tech Un',role:'tech',referral_code:'ABC123'}],stock_items:[{id:'s1',barcode:'3760000000017',name:'Vanne',qty:4,assigned_to:'u1'}],
     activity:[],pv:[],documents:[{id:'d1',tech_id:'u1',type:'Kbis / avis SIRENE',title:'Mon Kbis',issued_on:null,expires_on:'2030-01-01',file_path:'u1/kbis.pdf'}],
     invoices:[{id:'v1',number:'F-2026-0001',client:'Client X',amount:100,status:'brouillon',created_at:new Date().toISOString()}],billing_profiles:[],referrals:[]}
-  await Promise.all(db.tables.map(t=>t.clear()));await db.interventions.bulkPut(IV as any)
+  await openDb('u1');await Promise.all(db.tables.map(t=>t.clear()));await db.interventions.bulkPut(IV as any)
   await db.stock.bulkPut(fx.data.stock_items as any)
 })
 afterEach(cleanup)

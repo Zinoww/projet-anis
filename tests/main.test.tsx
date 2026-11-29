@@ -10,12 +10,13 @@ vi.mock('../src/lib/supabase',()=>{
   const chain=(t:string)=>{const p:any=new Proxy(function(){},{get:(_,k)=>{
     if(k==='then')return(res:any,rej:any)=>Promise.resolve({data:fx.data[t]??[],error:null}).then(res,rej)
     if(k==='single'||k==='maybeSingle')return()=>Promise.resolve({data:(t==='profiles'?{...(fx.data.profiles?.[0]??{}),role:fx.role}:fx.data[t]?.[0])??null,error:null})
+    if(k==='gt')return()=>Promise.resolve({data:[],error:null}) // page suivante : vide
     return()=>p},apply:()=>p});return p}
   return{supabase:{from:chain,
     rpc:async(n:string,a:any)=>{if(n==='use_stock'){const s=fx.data.stock_items.find(x=>x.id===a.item);if(s)s.qty=Math.max(0,s.qty-a.n)}return{error:null}},
     storage:{from:()=>({upload:async()=>({error:null}),createSignedUrl:async()=>fx.signedError?({data:null,error:{message:fx.signedError}}):({data:{signedUrl:'https://signed/doc.pdf'},error:null}),createSignedUrls:async()=>({data:[],error:null})})},
     auth:{getSession:async()=>({data:{session:{user:{id:'u1',email:'tech@x.fr'}}}}),onAuthStateChange:()=>({data:{subscription:{unsubscribe(){}}}}),signOut:async()=>({})}}}})
-import {db} from '../src/lib/db'
+import {db,openDb} from '../src/lib/db'
 import App from '../src/App'
 
 const at=(h:number,plus=0)=>{const d=new Date();d.setDate(d.getDate()+plus);d.setHours(h,0,0,0);return d.toISOString()}
@@ -29,10 +30,10 @@ beforeEach(async()=>{
   fx.data={interventions:IV.map(x=>({...x})),profiles:[{id:'u1',full_name:'Tech Un',role:'tech',referral_code:'ABC123'}],stock_items:[{id:'s1',barcode:'3760000000017',name:'Vanne',qty:4,assigned_to:'u1'}],
     activity:[],pv:[],documents:[{id:'d1',tech_id:'u1',type:'Kbis / avis SIRENE',title:'Mon Kbis',issued_on:null,expires_on:'2030-01-01',file_path:'u1/kbis.pdf'}],
     invoices:[{id:'v1',number:'F-2026-0001',client:'Client X',amount:100,status:'brouillon',created_at:new Date().toISOString()}],billing_profiles:[],referrals:[{kind:'installation'},{kind:'demande'}]}
-  await Promise.all(db.tables.map(t=>t.clear()));await db.interventions.bulkPut(IV as any);await db.stock.bulkPut(fx.data.stock_items as any)
+  await openDb('u1');await Promise.all(db.tables.map(t=>t.clear()));await db.interventions.bulkPut(IV as any);await db.stock.bulkPut(fx.data.stock_items as any)
   localStorage.clear();document.documentElement.removeAttribute('data-theme')
 })
-afterEach(()=>{cleanup();vi.restoreAllMocks()})
+afterEach(()=>{vi.unstubAllEnvs();cleanup();vi.restoreAllMocks()})
 
 describe('app principale (technicien) : chaque écran s\'affiche',()=>{
   const routes:[string,string][]=[['/m','Application terrain'],['/m/interventions','Suivi des interventions'],['/m/planning','Les 7 prochains jours'],['/m/tournees','Tournée optimisée'],
@@ -51,8 +52,13 @@ describe('app principale (technicien) : chaque écran s\'affiche',()=>{
   it('matériel : affiche le stock confié',async()=>{show('/m/materiel');await text('Vanne')})
   it('factures : liste + PDF + avertissement des champs manquants',async()=>{
     show('/m/factures');await text('F-2026-0001');await text(/À compléter pour des factures conformes/);expect(screen.getByText('PDF')).toBeTruthy()})
+  it('lien apporteur : sans adresse réglée, aucun faux lien ni QR code',async()=>{
+    vi.stubEnv('VITE_REFERRAL_BASE','');show('/m/apporteur');expect(await screen.findByText(/lien apporteur n'est pas encore configuré/)).toBeTruthy()
+    await waitFor(()=>expect(screen.getByText('Installations').nextSibling?.textContent).toBe('1')) // données du profil chargées
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(screen.queryByDisplayValue(/example\.com/)).toBeNull();expect(screen.queryByText('QR code et envoi par e-mail')).toBeNull()})
   it('lien apporteur : lien avec le code, compteurs, récompense, QR',async()=>{
-    show('/m/apporteur');expect(await screen.findByDisplayValue(/code=ABC123/)).toBeTruthy();await text('Récompense prévue :')
+    vi.stubEnv('VITE_REFERRAL_BASE','https://exemple.test/pac');show('/m/apporteur');expect(await screen.findByDisplayValue(/code=ABC123/)).toBeTruthy();await text('Récompense prévue :')
     fireEvent.click(screen.getByText('QR code et envoi par e-mail'));expect(await screen.findByAltText('QR code du lien apporteur')).toBeTruthy()})
 })
 describe('menu Plus et réglages',()=>{
@@ -92,12 +98,27 @@ describe('scanner',()=>{
   it('caméra sans HTTPS → message clair',async()=>{
     vi.stubGlobal('isSecureContext',false);show('/scan');fireEvent.click(await screen.findByText('Scanner un code-barres'));await text(/La caméra exige une adresse HTTPS/)})
 })
+describe('activité : saisie française',()=>{
+  const jour=()=>new Date().toLocaleDateString('sv')
+  it('7,5 heures (virgule) est enregistré 7.5, pas 0',async()=>{
+    show('/act');fireEvent.change(await screen.findByLabelText('Heures travaillées'),{target:{value:'7,5'}});fireEvent.click(screen.getByText('Enregistrer'))
+    await waitFor(async()=>expect((await db.activity.get(jour()))?.hours).toBe(7.5))})
+  it('modifier un seul champ garde les autres valeurs du jour',async()=>{
+    await db.activity.put({day:jour(),hours:8,km:10,fees:3,synced:0})
+    show('/act');fireEvent.change(await screen.findByLabelText('Kilomètres'),{target:{value:'42,5'}});fireEvent.click(screen.getByText('Enregistrer'))
+    await waitFor(async()=>expect(await db.activity.get(jour())).toMatchObject({hours:8,km:42.5,fees:3}))})
+  it('valeur illisible → message et rien n\'est enregistré',async()=>{
+    show('/act');fireEvent.change(await screen.findByLabelText('Heures travaillées'),{target:{value:'abc'}});fireEvent.click(screen.getByText('Enregistrer'))
+    await text(/Heures travaillées : nombre invalide/);expect(await db.activity.count()).toBe(0)})
+})
 describe('activité, calendrier, PV, profil, hors-ligne',()=>{
   it('activité : enregistre la journée',async()=>{
     show('/act');fireEvent.change(await screen.findByLabelText('Heures travaillées'),{target:{value:'7.5'}});fireEvent.change(screen.getByLabelText('Kilomètres'),{target:{value:'40'}})
     fireEvent.click(screen.getByText('Enregistrer'))
     await waitFor(async()=>{const a=await db.activity.get(new Date().toLocaleDateString('sv'));expect(a?.hours).toBe(7.5);expect(a?.km).toBe(40)})})
   it('calendrier : légende complète + points de statut',async()=>{
+    // tout le même jour : le test ne dépend pas de la fin du mois
+    fx.data.interventions=IV.map(x=>({...x,scheduled_at:at(9)}));await db.interventions.bulkPut(fx.data.interventions as any)
     const{container}=show('/cal');for(const l of['Planifiée','En cours','Terminée','À replanifier','Activité déclarée'])await text(l)
     await waitFor(()=>expect(container.querySelectorAll('.dots i').length).toBeGreaterThanOrEqual(3))})
   it('hors ligne : bandeau + PV en attente visible dans l\'onglet PV',async()=>{

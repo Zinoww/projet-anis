@@ -1,6 +1,7 @@
 import {useEffect,useState} from 'react'
 import {supabase} from './lib/supabase'
 import {sync} from './lib/sync'
+import {parseQty} from './lib/num'
 
 type Prof={id:string;full_name:string|null;role:string}
 type Int={id:string;ref:string|null;client:string;address:string|null;city:string|null;scheduled_at:string;status:string;assigned_to:string|null}
@@ -56,7 +57,8 @@ function StockTab({techs}:{techs:Prof[]}){
   const blank={name:'',barcode:'',qty:'',assigned:null as string|null},[f,setF]=useState(blank),[msg,setMsg]=useState('')
   const who=(id:string|null)=>techs.find(t=>t.id===id)?.full_name??'Non assigné'
   const save=async()=>{setMsg('');if(!f.name.trim()||!f.barcode.trim())return setMsg('Nom et code-barres obligatoires.')
-    const{error}=await supabase.from('stock_items').insert({name:f.name,barcode:f.barcode.trim(),qty:Math.max(0,Math.floor(+f.qty||0)),assigned_to:f.assigned});if(error)return setMsg(error.message);setF(blank);load();sync()}
+    const qty=f.qty.trim()===''?0:parseQty(f.qty);if(qty===null)return setMsg('Quantité invalide : nombre entier attendu.')
+    const{error}=await supabase.from('stock_items').insert({name:f.name,barcode:f.barcode.trim(),qty,assigned_to:f.assigned});if(error)return setMsg(error.message);setF(blank);load();sync()}
   const del=async(id:string)=>{if(!confirm('Supprimer cet article ?'))return;await supabase.from('stock_items').delete().eq('id',id);load();sync()}
   return <><div className="card"><h2>Confier du matériel</h2>
     <label>Nom<input value={f.name} onChange={e=>setF({...f,name:e.target.value})}/></label><label>Code-barres<input value={f.barcode} onChange={e=>setF({...f,barcode:e.target.value})}/></label>
