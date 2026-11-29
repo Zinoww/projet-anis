@@ -33,7 +33,7 @@ beforeEach(async()=>{
   await openDb('u1');await Promise.all(db.tables.map(t=>t.clear()));await db.interventions.bulkPut(IV as any);await db.stock.bulkPut(fx.data.stock_items as any)
   localStorage.clear();document.documentElement.removeAttribute('data-theme')
 })
-afterEach(()=>{cleanup();vi.restoreAllMocks()})
+afterEach(()=>{vi.unstubAllEnvs();cleanup();vi.restoreAllMocks()})
 
 describe('app principale (technicien) : chaque écran s\'affiche',()=>{
   const routes:[string,string][]=[['/m','Application terrain'],['/m/interventions','Suivi des interventions'],['/m/planning','Les 7 prochains jours'],['/m/tournees','Tournée optimisée'],
@@ -52,8 +52,13 @@ describe('app principale (technicien) : chaque écran s\'affiche',()=>{
   it('matériel : affiche le stock confié',async()=>{show('/m/materiel');await text('Vanne')})
   it('factures : liste + PDF + avertissement des champs manquants',async()=>{
     show('/m/factures');await text('F-2026-0001');await text(/À compléter pour des factures conformes/);expect(screen.getByText('PDF')).toBeTruthy()})
+  it('lien apporteur : sans adresse réglée, aucun faux lien ni QR code',async()=>{
+    vi.stubEnv('VITE_REFERRAL_BASE','');show('/m/apporteur');expect(await screen.findByText(/lien apporteur n'est pas encore configuré/)).toBeTruthy()
+    await waitFor(()=>expect(screen.getByText('Installations').nextSibling?.textContent).toBe('1')) // données du profil chargées
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(screen.queryByDisplayValue(/example\.com/)).toBeNull();expect(screen.queryByText('QR code et envoi par e-mail')).toBeNull()})
   it('lien apporteur : lien avec le code, compteurs, récompense, QR',async()=>{
-    show('/m/apporteur');expect(await screen.findByDisplayValue(/code=ABC123/)).toBeTruthy();await text('Récompense prévue :')
+    vi.stubEnv('VITE_REFERRAL_BASE','https://exemple.test/pac');show('/m/apporteur');expect(await screen.findByDisplayValue(/code=ABC123/)).toBeTruthy();await text('Récompense prévue :')
     fireEvent.click(screen.getByText('QR code et envoi par e-mail'));expect(await screen.findByAltText('QR code du lien apporteur')).toBeTruthy()})
 })
 describe('menu Plus et réglages',()=>{

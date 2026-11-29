@@ -136,13 +136,13 @@ function Factures({uid,name}:{uid:string;name:string}){
 
 function Apporteur({uid,email}:{uid:string;email:string}){
   const[code,setCode]=useState(''),[n,setN]=useState({d:0,i:0}),[qr,setQr]=useState(''),[show,setShow]=useState(false),[ok,setOk]=useState(false)
-  const link=code?`${import.meta.env.VITE_REFERRAL_BASE??'https://example.com/pompe-a-chaleur'}?code=${code}`:''
+  const base=import.meta.env.VITE_REFERRAL_BASE as string|undefined,link=base&&code?`${base}?code=${code}`:''
   useEffect(()=>{supabase.from('profiles').select('referral_code').eq('id',uid).single().then(r=>setCode(r.data?.referral_code??''))
     supabase.from('referrals').select('kind').eq('referrer_id',uid).then(r=>{const k=(r.data??[]) as {kind:string}[];setN({d:k.length,i:k.filter(x=>x.kind==='installation').length})})},[uid])
   useEffect(()=>{if(link)QRCode.toDataURL(link,{margin:1,width:280}).then(setQr)},[link])
   return <div className="card"><h2>Mon lien apporteur — pompe à chaleur</h2>
-    <input readOnly value={link}/><div className="row"><button className="ghost" onClick={()=>navigator.clipboard?.writeText(link).then(()=>setOk(true))}>{ok?'Copié ✓':'Copier'}</button>
-      <button style={{width:'auto'}} onClick={()=>setShow(true)}>QR code et envoi par e-mail</button></div><p/>
+    {base?<><input readOnly value={link}/><div className="row"><button className="ghost" onClick={()=>navigator.clipboard?.writeText(link).then(()=>setOk(true))}>{ok?'Copié ✓':'Copier'}</button>
+      <button style={{width:'auto'}} onClick={()=>setShow(true)}>QR code et envoi par e-mail</button></div></>:<p className="err">Le lien apporteur n'est pas encore configuré. Contactez votre administrateur.</p>}<p/>
     <div className="grid2"><div className="card"><div className="mute">Demandes apportées</div><b style={{fontSize:'2rem'}}>{n.d}</b></div><div className="card"><div className="mute">Installations</div><b style={{fontSize:'2rem'}}>{n.i}</b></div></div>
     <p><b>Récompense prévue :</b> 100 €</p>
     <p className="mute">Ne démarchez pas par téléphone, SMS ou message : proposez le lien uniquement aux personnes intéressées que vous rencontrez.</p>
