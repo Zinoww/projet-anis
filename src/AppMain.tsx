@@ -7,6 +7,8 @@ import {supabase} from './lib/supabase'
 import {db} from './lib/db'
 import {sync} from './lib/sync'
 import {openStored} from './lib/storage'
+import {parseDecimal} from './lib/number'
+import {nextInvoiceNumber} from './lib/invoices'
 import {getPrefs,setPrefs,type Prefs} from './prefs'
 import {Item,Calendar} from './App'
 import {Tournees,Optimiseur} from './Route'
@@ -20,9 +22,10 @@ const TITLES:Record<string,string>={'':"Vue d'ensemble",interventions:'Intervent
 function Modal({title,onClose,children}:{title:string;onClose:()=>void;children:ReactNode}){
   return <div className="modal" role="dialog" aria-label={title}><div className="mbody"><div className="row"><h2>{title}</h2><button className="ghost" onClick={onClose} aria-label="Fermer">✕</button></div>{children}</div></div>
 }
-function useRows<T>(table:string,order='created_at'){
+/** `techId` : limite aux lignes de ce compte (un admin a le droit de lire celles de toute l'équipe). */
+function useRows<T>(table:string,order='created_at',techId?:string){
   const[r,setR]=useState<T[]|null>(null)
-  const load=()=>{supabase.from(table).select('*').order(order,{ascending:false}).then(x=>setR((x.data as T[])??[]))}
+  const load=()=>{const all=supabase.from(table).select('*');(techId?all.eq('tech_id',techId):all).order(order,{ascending:false}).then(x=>setR((x.data as T[])??[]))}
   useEffect(load,[])
   return[r,load] as const
 }
@@ -76,7 +79,7 @@ function Inventaire({admin}:{admin:boolean}){
 type Doc={id:string;type:string;title:string;issued_on:string|null;expires_on:string|null;file_path:string}
 const TYPES=['Kbis / avis SIRENE','Attestation URSSAF','Assurance décennale','Attestation RGE','Pièce d’identité','Autre']
 function Documents({uid}:{uid:string}){
-  const[rows,load]=useRows<Doc>('documents'),[open,setOpen]=useState(false),[file,setFile]=useState<File|null>(null),[err,setErr]=useState('')
+  const[rows,load]=useRows<Doc>('documents','created_at',uid),[open,setOpen]=useState(false),[file,setFile]=useState<File|null>(null),[err,setErr]=useState('')
   const empty={type:TYPES[0],title:'',issued:'',expires:''},[f,setF]=useState(empty)
   const save=async()=>{setErr('');if(!file)return setErr('Choisissez un fichier (PDF, PNG ou JPG).')
     const path=`${uid}/${crypto.randomUUID()}-${file.name.replace(/[^\w.-]/g,'_')}`
@@ -103,13 +106,15 @@ type Bill={company_name:string;siret:string;vat:string;address:string;iban:strin
 type Inv={id:string;number:string;client:string;amount:number;status:string;created_at:string}
 function Factures({uid,name}:{uid:string;name:string}){
   const blank:Bill={company_name:name,siret:'',vat:'',address:'',iban:'',bic:''}
-  const[bp,setBp]=useState<Bill>(blank),[edit,setEdit]=useState(false),[inv,loadI]=useRows<Inv>('invoices'),[nf,setNf]=useState(false),[f,setF]=useState({client:'',amount:''}),[err,setErr]=useState('')
+  const[bp,setBp]=useState<Bill>(blank),[edit,setEdit]=useState(false),[inv,loadI]=useRows<Inv>('invoices','created_at',uid),[nf,setNf]=useState(false),[f,setF]=useState({client:'',amount:''}),[err,setErr]=useState('')
   const loadB=()=>{supabase.from('billing_profiles').select('company_name,siret,vat,address,iban,bic').eq('tech_id',uid).maybeSingle().then(r=>{if(r.data)setBp({...blank,...Object.fromEntries(Object.entries(r.data).map(([k,v])=>[k,v??'']))})})}
   useEffect(loadB,[])
   const saveB=async()=>{const{error}=await supabase.from('billing_profiles').upsert({...bp,tech_id:uid});if(error)return setErr(error.message);setErr('');setEdit(false)}
   const missing=[!bp.siret&&'SIRET',!bp.address&&'adresse',!bp.iban&&'IBAN'].filter(Boolean)
-  const addInv=async()=>{const n=`F-${new Date().getFullYear()}-${String((inv?.length??0)+1).padStart(4,'0')}`
-    const{error}=await supabase.from('invoices').insert({tech_id:uid,number:n,client:f.client,amount:+f.amount||0});if(error)return setErr(error.message)
+  const addInv=async()=>{const amount=parseDecimal(f.amount);if(!amount)return setErr('Montant invalide. Exemple : 1250,50')
+    const used=await supabase.from('invoices').select('number').eq('tech_id',uid);if(used.error)return setErr(used.error.message)
+    const number=nextInvoiceNumber((used.data as {number:string}[]).map(x=>x.number),new Date().getFullYear())
+    const{error}=await supabase.from('invoices').insert({tech_id:uid,number,client:f.client,amount});if(error)return setErr(error.message)
     setErr('');setNf(false);setF({client:'',amount:''});loadI()}
   const pdf=async(i:Inv)=>{const{jsPDF}=await import('jspdf');const d=new jsPDF();let y=20
     const line=(t:string,size=11,bold=false)=>{d.setFontSize(size);d.setFont('helvetica',bold?'bold':'normal');d.text(t,20,y);y+=size*0.6+3}

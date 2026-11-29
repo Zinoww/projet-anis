@@ -18,7 +18,7 @@ def check(name,cond,detail=''):
     global ok,ko
     if cond: ok+=1;print('PASS',name)
     else: ko+=1;print('FAIL',name,detail)
-for f in ['schema.sql','002_stock_activity.sql','003_main_app.sql','004_admin.sql','005_security.sql','006_admin_app.sql']:
+for f in ['schema.sql','002_stock_activity.sql','003_main_app.sql','004_admin.sql','005_security.sql','006_admin_app.sql','007_use_stock_positive.sql']:
     try: conn.execute(open(S+f).read()); check('migration '+f,True)
     except Exception as e: check('migration '+f,False,str(e)[:200]); sys.exit(1)
 conn.execute("""grant usage on schema public,auth,storage to authenticated; grant all on all tables in schema public to authenticated;
@@ -69,6 +69,10 @@ run(T1,"select use_stock(%s,1)",(conn.execute("select id from stock_items where 
 check("use_stock refuse l'article d'un autre",conn.execute("select qty from stock_items where name='Autre'").fetchone()[0]==3)
 run(T1,"select use_stock(%s,99)",(conn.execute("select id from stock_items where name='Vanne'").fetchone()[0],))
 check('use_stock ne passe jamais sous 0',conn.execute("select qty from stock_items where name='Vanne'").fetchone()[0]==0)
+vid=conn.execute("select id from stock_items where name='Vanne'").fetchone()[0]
+for q in (-100,0,None):
+    r=run(T1,"select use_stock(%s,%s::int)",(vid,q)); check(f'use_stock refuse la quantité {q}',r[0]=='err' and 'positive' in r[1],r)
+check('le stock n\'a pas augmenté',conn.execute("select qty from stock_items where id=%s",(vid,)).fetchone()[0]==0)
 check('tech1 NE PEUT PAS modifier le stock directement',run(T1,"update stock_items set qty=100")[1]==0)
 # activité (upsert comme le client)
 up="insert into activity(tech_id,day,hours,km,fees) values(%s,'2026-11-13',7,40,10) on conflict(tech_id,day) do update set hours=excluded.hours"

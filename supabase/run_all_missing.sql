@@ -1,5 +1,5 @@
 -- SCRIPT UNIQUE ET SANS RISQUE : peut être relancé plusieurs fois.
--- Complète tout ce qui manque (fichiers 002 à 006). Prérequis : schema.sql déjà lancé.
+-- Complète tout ce qui manque (fichiers 002 à 007). Prérequis : schema.sql déjà lancé.
 
 -- ===== 002 : stock + activité =====
 create table if not exists stock_items(id uuid primary key default gen_random_uuid(), barcode text not null, name text not null, qty int not null default 0 check(qty>=0), assigned_to uuid references profiles(id), created_at timestamptz default now());
@@ -9,7 +9,12 @@ alter table stock_items enable row level security; alter table activity enable r
 drop policy if exists s_read on stock_items; create policy s_read on stock_items for select using(assigned_to=auth.uid() or is_admin());
 drop policy if exists s_adm on stock_items; create policy s_adm on stock_items for all using(is_admin()) with check(is_admin());
 drop policy if exists a_rw on activity; create policy a_rw on activity for all using(tech_id=auth.uid() or is_admin()) with check(tech_id=auth.uid() or is_admin());
-create or replace function use_stock(item uuid,n int) returns void language sql security definer set search_path=public as $$ update stock_items set qty=greatest(qty-n,0) where id=item and assigned_to=auth.uid() $$;
+-- (version de 007 : quantité strictement positive)
+create or replace function use_stock(item uuid,n int) returns void language plpgsql security definer set search_path=public as $$
+begin
+  if n is null or n<=0 then raise exception 'La quantité utilisée doit être positive'; end if;
+  update stock_items set qty=greatest(qty-n,0) where id=item and assigned_to=auth.uid();
+end $$;
 
 -- ===== 003 : app principale =====
 alter table profiles add column if not exists referral_code text unique default upper(substr(md5(random()::text),1,6));

@@ -14,14 +14,14 @@ vi.mock('../src/lib/supabase',()=>{
   return{supabase:{from:chain,rpc:async()=>({error:null}),
     storage:{from:()=>({upload:async()=>({error:null}),createSignedUrl:async()=>({data:{signedUrl:'https://signed/x'},error:null}),createSignedUrls:async()=>({data:[],error:null})})},
     auth:{getSession:async()=>({data:{session:{user:{id:'u1',email:'tech@x.fr'}}}}),onAuthStateChange:()=>({data:{subscription:{unsubscribe(){}}}}),signOut:async()=>({})}}}})
-import {db} from '../src/lib/db'
+import {db,openUserDb} from '../src/lib/db'
 import App from '../src/App'
 
 const at=(h:number)=>{const d=new Date();d.setHours(h,0,0,0);return d.toISOString()}
-const IV=[{id:'i1',ref:'R1',client:'Mme Lefèvre',address:'12 rue A',city:'Rouen',scheduled_at:at(9),status:'planifiee',notes:'Chaudière'},
-          {id:'i2',ref:'R2',client:'M. Benali',address:'5 rue B',city:'Elbeuf',scheduled_at:at(14),status:'terminee',notes:null}]
+const IV=[{id:'i1',ref:'R1',client:'Mme Lefèvre',address:'12 rue A',city:'Rouen',scheduled_at:at(9),status:'planifiee',notes:'Chaudière',assigned_to:'u1'},
+          {id:'i2',ref:'R2',client:'M. Benali',address:'5 rue B',city:'Elbeuf',scheduled_at:at(14),status:'terminee',notes:null,assigned_to:'u1'}]
 const show=(path:string)=>render(<MemoryRouter initialEntries={[path]}><App/></MemoryRouter>)
-beforeEach(async()=>{
+beforeEach(async()=>{await openUserDb('u1',false);
   fx.role='tech'
   fx.data={interventions:IV,profiles:[{id:'u1',full_name:'Tech Un',role:'tech',referral_code:'ABC123'}],stock_items:[{id:'s1',barcode:'3760000000017',name:'Vanne',qty:4,assigned_to:'u1'}],
     activity:[],pv:[],documents:[{id:'d1',tech_id:'u1',type:'Kbis / avis SIRENE',title:'Mon Kbis',issued_on:null,expires_on:'2030-01-01',file_path:'u1/kbis.pdf'}],

@@ -10,11 +10,11 @@ vi.mock('../src/lib/supabase',()=>{
   return{supabase:{from:chain,rpc:async(n:string,a:any)=>{log.push(`rpc ${n} ${a.n}`);return{error:fail.rpc?{message:fail.rpc}:null}},
     storage:{from:()=>({upload:async(p:string)=>{log.push('upload '+p);return{error:null}}})},
     auth:{getSession:async()=>({data:{session:{user:{id:'u1'}}}})}}}})
-import {db} from '../src/lib/db'
+import {db,openUserDb} from '../src/lib/db'
 import {sync} from '../src/lib/sync'
 const iv=(id:string,status='planifiee')=>({id,ref:null,client:'C'+id,address:null,city:null,scheduled_at:'2026-11-14T08:00:00Z',status:status as 'planifiee',notes:null})
 const pv=(id:string,outcome:'ok'|'ko'='ok')=>({id,intervention_id:'i1',tech_id:'u1',outcome,work_done:'',started_at:'',ended_at:'2026-11-14T10:00:00Z',signature:'sig',photos:[new Blob(['a']),new Blob(['b'])]})
-beforeEach(async()=>{log.length=0;for(const k of Object.keys(fail))delete fail[k];data.interventions=[iv('i1','terminee')];data.stock_items=[{id:'s1',barcode:'1',name:'V',qty:4}];data.activity=[];data.pv=[]
+beforeEach(async()=>{await openUserDb('u1',false);log.length=0;for(const k of Object.keys(fail))delete fail[k];data.interventions=[iv('i1','terminee')];data.stock_items=[{id:'s1',barcode:'1',name:'V',qty:4}];data.activity=[];data.pv=[]
   gate.p=Promise.resolve();vi.stubGlobal('navigator',{onLine:true});await Promise.all(db.tables.map(t=>t.clear()))})
 
 describe('synchronisation hors-ligne',()=>{

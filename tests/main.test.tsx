@@ -15,16 +15,16 @@ vi.mock('../src/lib/supabase',()=>{
     rpc:async(n:string,a:any)=>{if(n==='use_stock'){const s=fx.data.stock_items.find(x=>x.id===a.item);if(s)s.qty=Math.max(0,s.qty-a.n)}return{error:null}},
     storage:{from:()=>({upload:async()=>({error:null}),createSignedUrl:async()=>fx.signedError?({data:null,error:{message:fx.signedError}}):({data:{signedUrl:'https://signed/doc.pdf'},error:null}),createSignedUrls:async()=>({data:[],error:null})})},
     auth:{getSession:async()=>({data:{session:{user:{id:'u1',email:'tech@x.fr'}}}}),onAuthStateChange:()=>({data:{subscription:{unsubscribe(){}}}}),signOut:async()=>({})}}}})
-import {db} from '../src/lib/db'
+import {db,openUserDb} from '../src/lib/db'
 import App from '../src/App'
 
 const at=(h:number,plus=0)=>{const d=new Date();d.setDate(d.getDate()+plus);d.setHours(h,0,0,0);return d.toISOString()}
-const IV=[{id:'i1',ref:'R1',client:'Mme Lefèvre',address:'12 rue A',city:'Rouen',scheduled_at:at(9),status:'planifiee',notes:null},
-          {id:'i2',ref:'R2',client:'M. Benali',address:'5 rue B',city:'Elbeuf',scheduled_at:at(14,2),status:'en_cours',notes:null},
-          {id:'i3',ref:'R3',client:'Mme Roussel',address:'1 rue C',city:'Darnétal',scheduled_at:at(10,-2),status:'a_replanifier',notes:null}]
+const IV=[{id:'i1',ref:'R1',client:'Mme Lefèvre',address:'12 rue A',city:'Rouen',scheduled_at:at(9),status:'planifiee',notes:null,assigned_to:'u1'},
+          {id:'i2',ref:'R2',client:'M. Benali',address:'5 rue B',city:'Elbeuf',scheduled_at:at(14,2),status:'en_cours',notes:null,assigned_to:'u1'},
+          {id:'i3',ref:'R3',client:'Mme Roussel',address:'1 rue C',city:'Darnétal',scheduled_at:at(10,-2),status:'a_replanifier',notes:null,assigned_to:'u1'}]
 const show=(path:string)=>render(<MemoryRouter initialEntries={[path]}><App/></MemoryRouter>)
 const text=async(t:string|RegExp)=>expect((await screen.findAllByText(t)).length).toBeGreaterThan(0)
-beforeEach(async()=>{
+beforeEach(async()=>{await openUserDb('u1',false);
   fx.role='tech';fx.signedError=''
   fx.data={interventions:IV.map(x=>({...x})),profiles:[{id:'u1',full_name:'Tech Un',role:'tech',referral_code:'ABC123'}],stock_items:[{id:'s1',barcode:'3760000000017',name:'Vanne',qty:4,assigned_to:'u1'}],
     activity:[],pv:[],documents:[{id:'d1',tech_id:'u1',type:'Kbis / avis SIRENE',title:'Mon Kbis',issued_on:null,expires_on:'2030-01-01',file_path:'u1/kbis.pdf'}],
@@ -98,6 +98,7 @@ describe('activité, calendrier, PV, profil, hors-ligne',()=>{
     fireEvent.click(screen.getByText('Enregistrer'))
     await waitFor(async()=>{const a=await db.activity.get(new Date().toLocaleDateString('sv'));expect(a?.hours).toBe(7.5);expect(a?.km).toBe(40)})})
   it('calendrier : légende complète + points de statut',async()=>{
+    await db.interventions.bulkPut(IV.map(x=>({...x,scheduled_at:at(9)})) as any);fx.data.interventions=IV.map(x=>({...x,scheduled_at:at(9)})) // tout dans le mois affiché
     const{container}=show('/cal');for(const l of['Planifiée','En cours','Terminée','À replanifier','Activité déclarée'])await text(l)
     await waitFor(()=>expect(container.querySelectorAll('.dots i').length).toBeGreaterThanOrEqual(3))})
   it('hors ligne : bandeau + PV en attente visible dans l\'onglet PV',async()=>{

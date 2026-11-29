@@ -3,6 +3,7 @@ import {useLiveQuery} from 'dexie-react-hooks'
 import {Link} from 'react-router-dom'
 import {db} from './lib/db'
 import {sync} from './lib/sync'
+import {parseDecimal} from './lib/number'
 
 export function Scanner(){
   const stock=useLiveQuery(()=>db.stock.toArray(),[])??[]
@@ -49,13 +50,17 @@ export function Scanner(){
 export function Activity(){
   const all=useLiveQuery(()=>db.activity.orderBy('day').reverse().toArray(),[])??[]
   const today=new Date().toLocaleDateString('sv'),mois=all.filter(a=>a.day.startsWith(today.slice(0,7)))
-  const[f,setF]=useState({hours:'',km:'',fees:''})
+  const[f,setF]=useState({hours:'',km:'',fees:''}),[err,setErr]=useState('')
   const sum=(k:'hours'|'km'|'fees')=>mois.reduce((t,a)=>t+a[k],0)
-  const save=async()=>{await db.activity.put({day:today,hours:+f.hours||0,km:+f.km||0,fees:+f.fees||0,synced:0});sync()}
+  const num=(s:string)=>s.trim()?parseDecimal(s):0 // champ laissé vide = 0
+  const save=async()=>{const hours=num(f.hours),km=num(f.km),fees=num(f.fees)
+    if(hours===null||km===null||fees===null)return setErr('Valeur invalide. Exemple : 7,5')
+    setErr('');await db.activity.put({day:today,hours,km,fees,synced:0});sync()}
   const fld=(k:'hours'|'km'|'fees',l:string)=><label>{l}<input inputMode="decimal" value={f[k]} onChange={e=>setF({...f,[k]:e.target.value})}/></label>
   return <main><h1>Activité</h1>
     <div className="card row"><span><b>{mois.length}</b> jour(s)</span><span><b>{sum('hours').toLocaleString('fr-FR')}</b> h</span><span><b>{sum('km').toLocaleString('fr-FR')}</b> km</span><span><b>{sum('fees').toLocaleString('fr-FR')}</b> €</span></div>
     <h2>Déclarer ma journée d'aujourd'hui</h2>{fld('hours','Heures travaillées')}{fld('km','Kilomètres')}{fld('fees','Frais (€)')}
+    {err&&<p className="err">{err}</p>}
     <button onClick={save}>Enregistrer</button>
     <h2>Historique</h2>{all.slice(0,10).map(a=><div className="card row" key={a.day}><span>{new Date(a.day+'T12:00').toLocaleDateString('fr',{weekday:'short',day:'numeric',month:'short'})}</span><span className="mute">{a.hours.toLocaleString('fr-FR')} h · {a.km.toLocaleString('fr-FR')} km · {a.fees.toLocaleString('fr-FR')} €</span><span className="chip">{a.synced?'Envoyée':'En attente'}</span></div>)}</main>
 }
